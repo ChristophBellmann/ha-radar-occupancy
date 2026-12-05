@@ -203,6 +203,9 @@
       "max_people": {
         "name": "Personen höchstens"
       },
+      "daylight_threshold": {
+        "name": "Dunkel unter"
+      },
       "run_on": {
         "name": "Lichtnachlauf"
       }

@@ -203,6 +203,9 @@
       "max_people": {
         "name": "People in the home at most"
       },
+      "daylight_threshold": {
+        "name": "Dark below"
+      },
       "run_on": {
         "name": "Light run-on"
       }

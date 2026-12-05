@@ -246,7 +246,7 @@ def no_fades(hass: HomeAssistant) -> None:
 
 
 async def test_daylight_switch_follows_outdoor_brightness(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
-    from custom_components.radar_occupancy.const import CONF_DAYLIGHT, HOME_DEFAULTS, KIND_HOME
+    from custom_components.radar_occupancy.const import CONF_DAYLIGHT, CONF_DAYLIGHT_THRESHOLD, HOME_DEFAULTS, KIND_HOME
 
     turn_on, _ = mock_lights(hass)
     hass.states.async_set("sun.sun", "below_horizon")
@@ -280,6 +280,19 @@ async def test_daylight_switch_follows_outdoor_brightness(hass: HomeAssistant, f
     await enter()  # bright outside although the sun has set
     assert not turn_on
     hass.states.async_set("sensor.irradiance", "40", {"unit_of_measurement": "W/m²"})
+    threshold = "number.flat_dark_below"
+    assert float(hass.states.get(threshold).state) == 100
+    assert hass.states.get(threshold).attributes["unit_of_measurement"] == "W/m²"
+    active_home = hass.data[DOMAIN].home
+    await hass.services.async_call("number", "set_value", {"entity_id": threshold, "value": 40}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.data[DOMAIN].home is active_home
+    assert home.options[CONF_DAYLIGHT_THRESHOLD] == 40
+    assert float(hass.states.get(threshold).state) == 40
+    await enter()  # exactly at the threshold is still bright
+    assert not turn_on
+    await hass.services.async_call("number", "set_value", {"entity_id": threshold, "value": 40.1}, blocking=True)
+    await hass.async_block_till_done()
     await enter()
     assert len(turn_on) == 1
     hass.states.async_set("sensor.irradiance", "unavailable")

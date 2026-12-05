@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.9
+
+- Expose *Dark below* as an editable number in the configured brightness sensor's
+  unit. The number edits the same saved threshold as the home options and applies
+  immediately while keeping active presence tracking.
+
 ## 0.4.8
 
 - Fix saving the options of the home and of floor plans: their forms had no

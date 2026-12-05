@@ -1,14 +1,14 @@
-"""Fade times of the home and the number of people living in it."""
+"""Numeric settings for Radar Occupancy."""
 
 from __future__ import annotations
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import EntityCategory, UnitOfTime
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import CONF_RUN_ON, DEFAULTS
+from .const import CONF_DAYLIGHT, CONF_DAYLIGHT_THRESHOLD, CONF_RUN_ON, DEFAULTS
 from .entity import RadarOccupancyEntity
 from .home import Home
 
@@ -20,6 +20,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, add: AddEnt
             add([RunOnNumber(home, CONF_RUN_ON)])
         return
     add([FadeNumber(home, "fade_in"), FadeNumber(home, "fade_out"), PeopleNumber(home, "max_people")])
+    if home.entry.options.get(CONF_DAYLIGHT):
+        add([DaylightThresholdNumber(home, CONF_DAYLIGHT_THRESHOLD)])
 
 
 class FadeNumber(RadarOccupancyEntity, NumberEntity):
@@ -52,6 +54,31 @@ class PeopleNumber(FadeNumber):
     _attr_native_step = 1
     _attr_native_unit_of_measurement = None
     _attr_mode = NumberMode.BOX
+
+
+class DaylightThresholdNumber(RadarOccupancyEntity, NumberEntity):
+    """Edit the same threshold as in the home options."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = 0
+    _attr_native_max_value = 200000
+    _attr_native_step = 0.1
+    _attr_mode = NumberMode.BOX
+
+    @property
+    def native_value(self) -> float:
+        return self.target.daylight_threshold
+
+    @property
+    def native_unit_of_measurement(self) -> str | None:
+        sensor = self.hass.states.get(self.target.entry.options[CONF_DAYLIGHT])
+        return sensor.attributes.get(ATTR_UNIT_OF_MEASUREMENT) if sensor else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.hass.config_entries.async_update_entry(
+            self.target.entry,
+            options={**self.target.entry.options, CONF_DAYLIGHT_THRESHOLD: float(value)},
+        )
 
 
 class RunOnNumber(FadeNumber):

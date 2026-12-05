@@ -16,7 +16,17 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 
-from .const import CARD_URL, CONF_KIND, DOMAIN, KIND_AREA, KIND_HOME, KIND_PLAN, MAP_URL, REPORT_INTERVAL
+from .const import (
+    CARD_URL,
+    CONF_DAYLIGHT_THRESHOLD,
+    CONF_KIND,
+    DOMAIN,
+    KIND_AREA,
+    KIND_HOME,
+    KIND_PLAN,
+    MAP_URL,
+    REPORT_INTERVAL,
+)
 from .manager import RadarOccupancyManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -414,7 +424,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     manager = get_manager(hass)
     entry.runtime_data = await manager.async_add(entry)
     await hass.config_entries.async_forward_entry_setups(entry, _platforms(entry))
-    entry.async_on_unload(entry.add_update_listener(_options_updated))
+    if entry.data.get(CONF_KIND) == KIND_HOME:
+        home = entry.runtime_data
+        previous_options = entry.options
+
+        async def home_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+            nonlocal previous_options
+            options = entry.options
+            changed = {
+                key for key in previous_options.keys() | options.keys() if previous_options.get(key) != options.get(key)
+            }
+            previous_options = options
+            if changed == {CONF_DAYLIGHT_THRESHOLD}:
+                # The threshold is read directly from the options. Keep the
+                # active tracker and apply the new value to light decisions.
+                manager.evaluate()
+                home.publish()
+            else:
+                await _options_updated(hass, entry)
+
+        entry.async_on_unload(entry.add_update_listener(home_options_updated))
+    else:
+        entry.async_on_unload(entry.add_update_listener(_options_updated))
     manager.evaluate()
     return True
 

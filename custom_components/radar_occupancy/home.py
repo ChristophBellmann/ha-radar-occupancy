@@ -235,12 +235,13 @@ class Home:
     def dark(self) -> bool | None:
         """Below the daylight threshold; None without a usable daylight sensor."""
         value = self.brightness()
-        if value is None:
-            return None
-        threshold = self.entry.options.get(
-            const.CONF_DAYLIGHT_THRESHOLD, const.HOME_DEFAULTS[const.CONF_DAYLIGHT_THRESHOLD]
+        return value < self.daylight_threshold if value is not None else None
+
+    @property
+    def daylight_threshold(self) -> float:
+        return float(
+            self.entry.options.get(const.CONF_DAYLIGHT_THRESHOLD, const.HOME_DEFAULTS[const.CONF_DAYLIGHT_THRESHOLD])
         )
-        return value < float(threshold)
 
     def uses_map(self, entry_id: str) -> bool:
         return self.map_mode and entry_id in self.ready
