@@ -51,6 +51,7 @@ CONF_RUN_ON = "run_on"  # seconds
 CONF_WINDOW_START = "window_start"
 CONF_WINDOW_END = "window_end"
 CONF_REMEMBER_BRIGHTNESS = "remember_brightness"  # fade to the last brightness set by hand
+CONF_MANUAL_OFF_KEEP = "manual_off_keep"  # off by hand in an occupied room keeps the light off
 
 # Home entry
 CONF_MANUAL_OFF_RESET = "manual_off_reset"  # minutes empty until "switched off by hand" ends
@@ -70,6 +71,7 @@ DEFAULTS = {
     CONF_WINDOW_START: "00:00:00",
     CONF_WINDOW_END: "00:00:00",
     CONF_REMEMBER_BRIGHTNESS: False,
+    CONF_MANUAL_OFF_KEEP: True,
     CONF_DOOR_ROOMS: [],
 }
 

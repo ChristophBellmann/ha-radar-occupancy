@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.10
+
+- New room option *Switched off by hand stays off* (default on, unchanged
+  behaviour). Off for passage rooms such as a hall: switching the light off
+  there, e.g. with "all lights off" from the next room while the hall is still
+  held, no longer keeps it dark; the light comes back at the next entering.
+
 ## 0.4.9
 
 - Expose *Dark below* as an editable number in the configured brightness sensor's

@@ -108,7 +108,8 @@
           "map_camera": "Map",
           "map_room": "Room on the map",
           "door_rooms": "Doors to these map rooms",
-          "remember_brightness": "Last brightness set by hand"
+          "remember_brightness": "Last brightness set by hand",
+          "manual_off_keep": "Switched off by hand stays off"
         },
         "data_description": {
           "door_from": "The room is left only if the target disappears in this distance range. 0 to 0 means every disappearance counts as leaving.",
@@ -118,7 +119,8 @@
           "map_camera": "Map mode: the map of this floor, either the saved map of a robot vacuum (dreame_vacuum camera) or a floor plan entry. Calibrate the sensor on the position card.",
           "map_room": "The segment of the robot map that is this room.",
           "door_rooms": "Map rooms reachable through a real door. Empty: every adjacent map room. Map rooms without a radar count as outside.",
-          "remember_brightness": "Fade to the brightness last set by hand instead of the fixed brightness."
+          "remember_brightness": "Fade to the brightness last set by hand instead of the fixed brightness.",
+          "manual_off_keep": "Off: switching off ends at the next entering, also when somebody seems to still be in the room, e.g. for a hall that is switched off from the next room."
         }
       },
       "home": {

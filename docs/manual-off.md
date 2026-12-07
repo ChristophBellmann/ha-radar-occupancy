@@ -35,6 +35,16 @@ It ends when:
 Setting the option to 0 keeps the old behaviour: only until the next
 entering.
 
+## Passage rooms
+
+A hall is often switched off from the next room — "all lights off" from the
+living room — while the hall still holds a person nobody sees any more. With
+the room option *Switched off by hand stays off* turned off, such a switch-off
+is a plain off: the light comes back at the next entering. Keep the option on
+in rooms where people stay still, such as the bedroom: the radar loses a
+person lying in bed after a few seconds, so "nobody seen" is no evidence that
+nobody is there.
+
 ## Why occupancy is not released
 
 Switching the light off does not clear the room. Otherwise the next movement

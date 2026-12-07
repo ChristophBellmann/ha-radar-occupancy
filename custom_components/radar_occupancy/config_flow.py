@@ -28,6 +28,7 @@ from .const import (
     CONF_IMAGE_WIDTH,
     CONF_KIND,
     CONF_LIGHT,
+    CONF_MANUAL_OFF_KEEP,
     CONF_MANUAL_OFF_RESET,
     CONF_MAP_CAMERA,
     CONF_MAP_ROOM,
@@ -212,6 +213,7 @@ def light_settings(values: dict[str, Any]) -> dict:
         _default(CONF_WINDOW_START, values): sel.TimeSelector(),
         _default(CONF_WINDOW_END, values): sel.TimeSelector(),
         _default(CONF_REMEMBER_BRIGHTNESS, values): sel.BooleanSelector(),
+        _default(CONF_MANUAL_OFF_KEEP, values): sel.BooleanSelector(),
     }
 
 

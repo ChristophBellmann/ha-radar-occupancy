@@ -22,6 +22,7 @@ from custom_components.radar_occupancy.const import (
     CONF_BRIGHTNESS,
     CONF_KIND,
     CONF_LIGHT,
+    CONF_MANUAL_OFF_KEEP,
     CONF_MAP_CAMERA,
     CONF_MAP_ROOM,
     CONF_PRESENCE,
@@ -119,7 +120,9 @@ class Flat:
         self.hass, self.freezer = hass, freezer
         self.entries: dict[str, MockConfigEntry] = {}
 
-    async def setup(self, monkeypatch, lights: dict[str, str] | None = None, **room_options) -> None:
+    async def setup(
+        self, monkeypatch, lights: dict[str, str] | None = None, per_room: dict | None = None, **room_options
+    ) -> None:
         hass = self.hass
 
         async def fake_load(hass_, camera, neighbours):
@@ -137,7 +140,7 @@ class Flat:
         await hass.config_entries.async_setup(home.entry_id)
         await hass.async_block_till_done()
         for key in SENSORS:
-            extra = {**room_options}
+            extra = {**room_options, **(per_room or {}).get(key, {})}
             if lights and key in lights:
                 extra.update({CONF_LIGHT: lights[key], CONF_RUN_ON: 15, CONF_BRIGHTNESS: 40})
             entry = room_entry(key, **extra)
@@ -663,6 +666,34 @@ async def _leave_with_lights_switched_off(hass: HomeAssistant, flat: Flat) -> No
     # that is no homecoming, the hall light stays off.
     await flat.walk(line([5500, 1000], [6000, 150], 6))
     assert hass.states.get("light.hall").state == "off"
+
+
+async def test_hall_off_from_next_room_comes_back_on_entering(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:
+    """ "All lights off" from the bedroom while the hall is still held: with
+    "switched off by hand stays off" off, the hall light returns when
+    somebody walks in."""
+    mock_lights(hass)
+    for light in ("light.bed", "light.hall"):
+        hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(
+        monkeypatch,
+        lights={"bed": "light.bed", "hall": "light.hall"},
+        per_room={"hall": {CONF_MANUAL_OFF_KEEP: False}},
+    )
+    await flat.walk(line([5500, 1000], [3500, 1000], 6) + line([3500, 1000], [1000, 3000], 6) + [[1000, 3000]] * 3)
+    assert flat.occupied("bed")
+    # The hall keeps a person nobody sees any more.
+    hass.data[DOMAIN].home.tracking.counts[flat.entries["hall"].entry_id] = 1
+    hass.states.async_set("light.hall", "on", {"supported_color_modes": ["brightness"]})
+    await flat.idle(12)
+    await hass.services.async_call(
+        "light", "turn_off", {"entity_id": "light.hall"}, blocking=True, context=Context(user_id="user")
+    )
+    await flat.tick(1)
+    assert hass.states.get("binary_sensor.hall").attributes["light_mode"] == "auto"
+    await flat.idle(60)
+    await flat.walk(line([1000, 3000], [3500, 1000], 6) + line([3500, 1000], [5500, 1000], 6) + [[5500, 1000]] * 3)
+    assert hass.states.get("light.hall").state == "on", "the hall light comes back"
 
 
 async def test_lights_come_back_when_returning_after_hours(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:

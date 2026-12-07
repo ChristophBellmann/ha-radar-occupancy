@@ -40,6 +40,7 @@ from . import const
 from .const import (
     CONF_APPROACH_BRIGHTNESS,
     CONF_BRIGHTNESS,
+    CONF_MANUAL_OFF_KEEP,
     CONF_MANUAL_OFF_RESET,
     CONF_REMEMBER_BRIGHTNESS,
     CONF_RUN_ON,
@@ -179,6 +180,13 @@ class LightController:
         start = options.get(CONF_WINDOW_START, DEFAULTS[CONF_WINDOW_START])
         end = options.get(CONF_WINDOW_END, DEFAULTS[CONF_WINDOW_END])
         return in_window(start, end, dt_util.now().strftime("%H:%M:%S"))
+
+    @staticmethod
+    def keeps_manual_off(targets: list[Target]) -> bool:
+        """Off by hand in an occupied room keeps the light off (default). Off
+        for passage rooms such as a hall: "all lights off" from the next room
+        must not keep it dark when somebody walks in later."""
+        return any(t.entry.options.get(CONF_MANUAL_OFF_KEEP, DEFAULTS[CONF_MANUAL_OFF_KEEP]) for t in targets)
 
     def light_occupied(self, light: str) -> bool:
         return any(t.occupied for t in self.groups().get(light, []))
@@ -639,7 +647,7 @@ class LightController:
             self.cancel_fade(light)
             st = self.state.setdefault(light, LightState())
             st.prelit_since = st.on_since = None
-            if st.occupied and st.mode != MANUAL_OFF:
+            if st.occupied and self.keeps_manual_off(targets) and st.mode != MANUAL_OFF:
                 st.mode = MANUAL_OFF
                 st.manual_absent_since = None if any(t.observed(now) for t in targets) else now
                 changed = True
@@ -677,7 +685,7 @@ class LightController:
             self.save()
             return
         if new.state == STATE_OFF:
-            if st.occupied:
+            if st.occupied and self.keeps_manual_off(self.groups().get(entity_id, [])):
                 st.mode = MANUAL_OFF
                 st.manual_absent_since = None if any(t.observed(now) for t in self.groups().get(entity_id, [])) else now
         else:

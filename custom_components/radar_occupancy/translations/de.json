@@ -108,7 +108,8 @@
           "map_camera": "Karte",
           "map_room": "Raum auf der Karte",
           "door_rooms": "Türen zu diesen Kartenräumen",
-          "remember_brightness": "Zuletzt von Hand gewählte Helligkeit"
+          "remember_brightness": "Zuletzt von Hand gewählte Helligkeit",
+          "manual_off_keep": "Von Hand aus bleibt aus"
         },
         "data_description": {
           "door_from": "Der Raum gilt nur als verlassen, wenn das Ziel in diesem Entfernungsbereich verschwindet. 0 bis 0 heißt: jedes Verschwinden zählt als Verlassen.",
@@ -118,7 +119,8 @@
           "map_camera": "Kartenmodus: die Karte dieses Stockwerks, entweder die gespeicherte Karte eines Saugroboters (dreame_vacuum-Kamera) oder ein Grundriss-Eintrag. Eingemessen wird in der Positionskarte.",
           "map_room": "Der Raum der Roboterkarte, der diesem Raum entspricht.",
           "door_rooms": "Kartenräume, die durch eine echte Tür erreichbar sind. Leer: alle angrenzenden. Kartenräume ohne Radar gelten als draußen.",
-          "remember_brightness": "Auf die zuletzt von Hand eingestellte Helligkeit einblenden statt auf die feste."
+          "remember_brightness": "Auf die zuletzt von Hand eingestellte Helligkeit einblenden statt auf die feste.",
+          "manual_off_keep": "Aus: Ausschalten gilt nur bis zum nächsten Betreten, auch wenn der Raum noch belegt scheint, z. B. für einen Gang, der aus dem Nebenraum ausgeschaltet wird."
         }
       },
       "home": {
