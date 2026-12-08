@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.11
+
+Two held places nobody was in, found in a hall that stayed occupied all
+evening (07.12.2026) and checked by replaying that evening and the recorded
+day of 27.10.2026 (unchanged: 0 entries without light, 0 lights off while
+somebody was there, same latencies and minutes of light elsewhere):
+
+- A radar at the far end of a long hall let go of somebody 0.83 m before the
+  living room door, a moment after the living room radar saw them come in.
+  Vanishing up to 1.1 m from a door (was 0.8 m) now pairs with such an earlier
+  arrival when the line between both spots passes the doorway.
+- The living room radar placed a still target in the hall beside the kitchen,
+  two walls away. A sighting in another room whose sight line from the radar
+  misses every door of the radar's own room is dropped.
+
 ## 0.4.10
 
 - New room option *Switched off by hand stays off* (default on, unchanged

@@ -20,7 +20,9 @@ why a room was or was not freed. The numbers are the constants in
 3. **Ghosts.** A target that a radar reports inside *another* room is
    dropped when that room's own radar is online, has the spot in view and
    sees nobody within 1.2 m of it (walls, reflections). In corners the room's
-   radar cannot see, sightings through doors still count. A sub-area target
+   radar cannot see, sightings through doors still count; one whose sight
+   line from the radar passes no door of the radar's own room within **70 cm**
+   was seen through a wall and is dropped (wall-mounted radars). A sub-area target
    is dropped while the radar of a neighbouring room sees somebody inside its
    room within **3 m** of the shared door: a ceiling radar shows people next
    door mirrored.
@@ -71,7 +73,11 @@ out. This is how leaving through the front door is seen.
 
 Standing within **80 cm** of a door without walking at it and vanishing, while
 somebody was just seen arriving right behind that door, is that person
-moving there.
+moving there. Up to **1.1 m** from the door counts as well when the straight
+line from where the track was lost to where they turned up passes the
+doorway (within 45 cm): a radar at the far end of a long hall sees the
+doorway only roughly. The line keeps this from inventing a passage through
+a wall.
 
 After somebody left a room, a target its radar keeps reporting at the same
 spot for up to **6 s** is their echo, not a new person (unless it walks

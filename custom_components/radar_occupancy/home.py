@@ -54,7 +54,7 @@ from .geometry import (
     valid_polygon,
 )
 from .maps import MapUnavailable, async_load_floor, floor_key
-from .tracking import OUTSIDE, Door, Presence
+from .tracking import OUTSIDE, Door, Presence, _segment_distance
 
 if TYPE_CHECKING:
     from .manager import RadarOccupancyManager, RoomTarget
@@ -92,14 +92,21 @@ def covers(transform, mount, location, point, reach=5000, half_angle=55) -> bool
     return 300 <= math.hypot(rx, ry) <= reach and ry > 0 and abs(math.degrees(math.atan2(rx, ry))) <= half_angle
 
 
-def without_foreign_ghosts(observations, rooms, coverage, online, margin=1200):
+SIGHT_DOOR = 700  # mm: a sight line into another room passes this close to a door of the radar's room
+
+
+def without_foreign_ghosts(observations, rooms, coverage, online, margin=1200, doors=None):
     """Drop targets a radar reports inside another room whose own radar has
     that spot in view and sees nobody there.
 
     Radars see through walls and produce reflections; the kitchen radar
     placed a target in the bathroom for seconds, which then held the
     bathroom for an hour. Where the room's own radar cannot look (corners in
-    front of the hall doors), sightings through doors still count."""
+    front of the hall doors), sightings through doors still count. A
+    sighting in another room whose sight line from the radar misses every
+    door of the radar's own room was seen through a wall: the living room
+    radar placed a still target in the hall beside the kitchen, two walls
+    away, which then held the hall all evening."""
     own = {}
     for obs in observations:
         own.setdefault(obs[3], []).append(obs[1])
@@ -127,6 +134,12 @@ def without_foreign_ghosts(observations, rooms, coverage, online, margin=1200):
             and not any(math.dist(point, p) <= margin for p in own.get(room, []))
         ):
             continue
+        if doors is not None and room is not None and room != sensor and assigned != sensor and sensor in views:
+            transform, mount, _ = views[sensor]
+            gates = [g for d in doors if sensor in (d.a, d.b) and (g := d.at(floor)) is not None]
+            origin = (transform[0][2], transform[1][2])
+            if mount != "ceiling" and gates and all(_segment_distance(g, origin, point) > SIGHT_DOOR for g in gates):
+                continue
         kept.append(obs)
     return kept
 
@@ -533,7 +546,11 @@ class Home:
         hold_off = {rid for rid, r in manager.rooms.items() if not r.room.hold}
         hold_off |= {aid for aid, info in presence_rooms.items() if info.get("parent") in hold_off}
         self.tracking.max_people = int(self.max_people) if self.max_people else None
-        self.tracking.step(now, without_foreign_ghosts(observations, presence_rooms, coverage, online), hold_off)
+        self.tracking.step(
+            now,
+            without_foreign_ghosts(observations, presence_rooms, coverage, online, doors=self.tracking.doors),
+            hold_off,
+        )
         self.ready = set(presence_rooms)
         people = {rid: n for rid, n in self.tracking.counts.items() if rid in manager.rooms or rid in manager.areas}
         if people != self.data["people"]:

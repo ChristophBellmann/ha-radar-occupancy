@@ -812,7 +812,9 @@ class Presence:
             # have no stable identity; repeated dropouts used to inflate counts.
             # Simultaneous, separated targets establish the lower bound in step().
             if other != OUTSIDE:
-                self.arrived_unpaired.append({"time": now, "room": track.room, "from": other})
+                self.arrived_unpaired.append(
+                    {"time": now, "room": track.room, "from": other, "floor": track.floor, "point": track.birth_point}
+                )
                 del self.arrived_unpaired[:-10]
             self.reasons[track.room] = {
                 "code": CAME_IN if other == OUTSIDE else APPEARED_AT_DOOR,
@@ -845,6 +847,12 @@ class Presence:
             near = self._door_near(track, now, False, DOOR_LEAVE)
             if near is not None and self._appeared_behind(track, near, now):
                 return
+            # A far radar sees the doorway only roughly and may let go of
+            # somebody a little further from it. Then the line from here to
+            # where they turned up must pass the doorway (no wall crossing).
+            wide = None if near else self._door_near(track, now, False, DOOR_NEAR)
+            if wide is not None and self._appeared_behind(track, wide, now, through=True):
+                return
             self.lost.append({"room": track.room, "floor": track.floor, "point": track.point, "time": track.seen})
             self.vanished[track.room] = track.seen
             return
@@ -860,7 +868,7 @@ class Presence:
             self.lost.append({"room": track.room, "floor": track.floor, "point": track.point, "time": track.seen})
             self.vanished[track.room] = track.seen
 
-    def _appeared_behind(self, track, door, now):
+    def _appeared_behind(self, track, door, now, through=False):
         """The radar ahead saw them come in before this one let go of them (it
         holds the last coordinates for a few seconds). They are already
         counted there; this room is left."""
@@ -874,7 +882,10 @@ class Presence:
             (
                 a
                 for a in self.arrived_unpaired
-                if since <= a["time"] <= now and a["room"] != track.room and (a["room"] == other or a["from"] == other)
+                if since <= a["time"] <= now
+                and a["room"] != track.room
+                and (a["room"] == other or a["from"] == other)
+                and (not through or self._passes(door, track, a.get("floor"), a.get("point")))
             ),
             None,
         )
@@ -886,12 +897,28 @@ class Presence:
         # person held there (a reacquired place): counted already.
         behind = door.at(self.rooms.get(other, {}).get("floor"))
         if behind is None or not any(
-            t.room == other and t.counted and since <= t.born <= now and math.dist(t.birth_point, behind) <= PAIR_NEAR
+            t.room == other
+            and t.counted
+            and since <= t.born <= now
+            and math.dist(t.birth_point, behind) <= PAIR_NEAR
+            and (not through or self._passes(door, track, t.floor, t.birth_point))
             for t in self.tracks
         ):
             return False
         self._change(track.room, -1, MOVED, now, track.room, other)
         return True
+
+    @staticmethod
+    def _passes(door, track, floor, point):
+        """The way from where the track was lost to where somebody turned up
+        leads through this doorway."""
+        here = door.at(track.floor)
+        return (
+            here is not None
+            and floor == track.floor
+            and point is not None
+            and (_segment_distance(here, track.point, point) <= DOOR_CROSS)
+        )
 
     def _followed_through(self, track):
         """The door this track went through into a neighbouring room in its

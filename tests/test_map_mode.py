@@ -584,6 +584,36 @@ async def test_receiving_radar_cannot_be_locked_to_previous_room(hass, flat, mon
     assert flat.occupied("bed")
 
 
+async def test_far_radar_letting_go_beside_the_door_hands_over(hass, flat, monkeypatch):
+    """The hall radar lets go of somebody 0.95 m before the bedroom door, a
+    moment after the bedroom radar saw them come in: they moved."""
+    await flat.setup(monkeypatch)
+    await flat.walk(line([6000, 1300], [4900, 1300], 4) + [[4900, 1300]] * 6)
+    assert flat.people("hall") == 1
+    for point in ([3500, 800], [3400, 900]):  # the hall radar still holds its last spot
+        flat.at("bed", point)
+        flat.at("hall", [4900, 1300])
+        await flat.tick()
+    flat.gone("hall")
+    for _ in range(8):
+        flat.at("bed", [3300, 1000])
+        await flat.tick()
+    await flat.idle(10)
+    assert flat.people("bed") == 1
+    assert flat.people("hall") == 0, "moved into the bedroom, nobody left behind"
+
+
+async def test_target_seen_through_a_wall_counts_nobody(hass, flat, monkeypatch):
+    """The bathroom radar places a still target at the far end of the hall,
+    beside the bedroom door where the hall radar cannot look. Its sight line
+    misses the bathroom door: seen through the wall, nobody is there."""
+    await flat.setup(monkeypatch)
+    for _ in range(30):
+        flat.at("bath", [4500, 300])
+        await flat.tick()
+    assert flat.people("hall") == 0
+
+
 async def test_household_limit_removes_the_place_someone_just_left(
     hass: HomeAssistant, flat: Flat, monkeypatch
 ) -> None:
