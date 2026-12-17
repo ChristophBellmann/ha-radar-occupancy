@@ -102,11 +102,10 @@ def mock_lights(hass: HomeAssistant, groups: dict[str, list[str]] | None = None)
 
     async def turn_off(call):
         calls.append(("off", dict(call.data)))
-        hass.states.async_set(
-            call.data["entity_id"], "off", {"supported_color_modes": ["brightness"]}, context=call.context
-        )
-        if call.data["entity_id"] in (groups or {}):
-            for member in groups[call.data["entity_id"]]:
+        ids = call.data["entity_id"]
+        for light in [ids] if isinstance(ids, str) else ids:
+            hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]}, context=call.context)
+            for member in (groups or {}).get(light, []):
                 hass.states.async_set(member, "off", {"supported_color_modes": ["brightness"]})
         sync_groups()
 
@@ -749,6 +748,70 @@ async def test_hall_light_on_after_a_short_errand(hass: HomeAssistant, flat: Fla
     await flat.idle(20 * 60)
     await flat.walk(line([6000, 150], [5500, 1000], 6) + [[5500, 1000]] * 3)
     assert hass.states.get("light.hall").state == "on", "coming in from outside ends switched off by hand"
+
+
+async def test_slow_entry_after_all_off_with_held_rooms(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:
+    mock_lights(hass)
+    lights = {"hall": "light.hall", "bath": "light.office", "bed": "light.bed"}
+    for light in lights.values():
+        hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights=lights, per_room={"hall": {CONF_MANUAL_OFF_KEEP: False}})
+    hass.data[DOMAIN].home.max_people = 3
+    # Missed departures. The office radar still reports a target during the absence.
+    tracking = hass.data[DOMAIN].home.tracking
+    for entry in flat.entries.values():
+        tracking.counts[entry.entry_id] = 1
+    flat.at("bath", [9700, 1300])
+    await flat.tick(12)
+    await flat.tick(12)
+    await hass.services.async_call("light", "turn_off", {"entity_id": "light.bed"}, blocking=True)
+    await hass.services.async_call("light", "turn_off", {"entity_id": list(lights.values())}, blocking=True)
+    await flat.tick(6800)
+    assert flat.occupied("hall") and flat.occupied("bath")
+    assert hass.states.get("binary_sensor.bathroom").attributes["light_mode"] == "manual_off"
+    # Restoring saved light state retains the distinction between the two kinds of hold.
+    restored = lights_module.LightController(hass.data[DOMAIN])
+    assert restored.state["light.office"].all_off_at is not None
+    assert restored.state["light.bed"].all_off_at is None
+    # Initially stationary at the threshold. Only subsequent movement confirms entry.
+    for y in (120, 110, 110):
+        flat.at("hall", [6000, y])
+        await flat.tick(0.5)
+    assert hass.states.get("light.hall").state == "off"
+    assert hass.states.get("binary_sensor.bathroom").attributes["light_mode"] == "manual_off"
+    flat.at("hall", [6000, 300])
+    await flat.tick(1)
+    assert hass.states.get("light.hall").state == "on"
+    assert hass.states.get("binary_sensor.bathroom").attributes["light_mode"] == "auto"
+    assert hass.states.get("light.office").state == "off"
+    assert hass.states.get("binary_sensor.bedroom").attributes["light_mode"] == "manual_off"
+    # A previous individual switch-off survives. Only entering the office lights it.
+    flat.gone("bath")
+    await flat.tick(4)
+    await flat.walk(line([6000, 300], [9500, 1000], 10) + [[9500, 1000]] * 3)
+    assert hass.states.get("light.office").state == "on"
+    assert hass.states.get("light.bed").state == "off"
+
+
+@pytest.mark.parametrize("individual_after", [True, False])
+async def test_homecoming_respects_individual_off_and_partial_lists(
+    hass: HomeAssistant, flat: Flat, monkeypatch, individual_after
+) -> None:
+    mock_lights(hass)
+    lights = {"hall": "light.hall", "bath": "light.bath", "bed": "light.bed"}
+    for light in lights.values():
+        hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights=lights)
+    await flat.walk([[1000, 3000]] * 4)
+    ids = list(lights.values()) if individual_after else ["light.hall", "light.bed"]
+    await hass.services.async_call("light", "turn_off", {"entity_id": ids}, blocking=True)
+    if individual_after:
+        await hass.services.async_call("light", "turn_off", {"entity_id": "light.bed"}, blocking=True)
+    await flat.idle(20)
+    await flat.walk(line([6000, 100], [6000, 1000], 4))
+    assert hass.data[DOMAIN].home.tracking.last_homecoming is not None
+    assert hass.states.get("binary_sensor.bedroom").attributes["light_mode"] == "manual_off"
+    assert hass.states.get("light.bed").state == "off"
 
 
 async def test_lost_at_unseen_door_lights_next_room_without_moving_anyone(

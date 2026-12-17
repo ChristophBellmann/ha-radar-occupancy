@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.12
+
+- A pause at a marked entrance no longer costs the hall its entry event.
+  Tracking checks for movement into the home for up to eight seconds after
+  the first sighting, even when the hall still counts someone.
+- A confirmed return releases holds created by a single off command targeting
+  all radar-controlled lights. Other rooms light up on entry under their
+  usual rules. Separate manual holds in those rooms stay in effect.
+
 ## 0.4.11
 
 Two held places nobody was in, found in a hall that stayed occupied all

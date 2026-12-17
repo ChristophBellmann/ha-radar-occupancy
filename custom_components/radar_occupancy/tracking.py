@@ -79,6 +79,7 @@ class Door:
         # The same doorway on another floor's map (floor, point): a staircase
         # or a hall that one robot map shows and the other one continues.
         self.far = far
+        self.exit = False  # explicitly marked home exit, not an unsensed neighbouring room
 
     def at(self, floor):
         """The door point on this floor's map, or None."""
@@ -114,6 +115,7 @@ class Track:
         self.counted = False
         self.pending = None
         self.pending_since = None
+        self.entry_door = None  # waiting for movement into the home
         self.birth_point = point
         self.room_since = now
         self.sensors = frozenset()  # rooms whose radar reported the last position
@@ -140,6 +142,7 @@ class Presence:
         self.false_starts = {}  # door -> [(point, time)] approaches not (yet) followed by a passage
         self.arrived_unpaired = []  # people who appeared at a door before anybody vanished on the other side
         self.expected = {}  # room -> time someone vanished at its unseen door, walking towards it
+        self.last_homecoming = None  # most recent confirmed entry through a marked exit
         self.arrivals = {}  # room -> time someone last came in through a door
         self.arrived_from = {}  # room -> where that person came from (OUTSIDE: into the home)
         self.vanished = {}  # room -> time a counted person last vanished without leaving
@@ -223,6 +226,7 @@ class Presence:
         for track in self.tracks:
             if track.room == room:
                 track.counted = False
+                track.entry_door = None
         self.deaths = [d for d in self.deaths if d["room"] != room]
         self.lost = [d for d in self.lost if d["room"] != room]
 
@@ -388,6 +392,8 @@ class Presence:
                 self._died(track, now)
             elif not track.counted and track.room and track.age(now) >= CONFIRM_ONE and track.seen == now:
                 self._born(track, now)
+            if track.entry_door and track.seen == now:
+                self._confirm_homecoming(track, now)
         self._settle_deaths(now)
         self._arriving(now)
         seen_now = {}
@@ -775,7 +781,9 @@ class Presence:
             # Otherwise appeared in the middle of the room: someone who was there, sitting still.
             return
         other = door.other(track.room)
-        if self._moving_in(track, door):
+        if other == OUTSIDE and door.exit:
+            track.entry_door = door
+        elif self._moving_in(track, door):
             self._arrive(track.room, now, other)
         paired = next(
             (d for d in self.deaths if d["door"] is door and d["room"] == other and now - d["time"] <= PAIR_WINDOW),
@@ -821,6 +829,25 @@ class Presence:
                 "from": other,
                 "to": track.room,
             }
+
+    def _confirm_homecoming(self, track, now):
+        """Someone may pause at the threshold until after the first confirmation."""
+        door = track.entry_door
+        first = door.distance(track.floor, track.birth_point)
+        current = door.distance(track.floor, track.point)
+        polygon = self.rooms.get(track.room, {}).get("polygon")
+        if (
+            now - track.born > PAIR_WINDOW
+            or door.other(track.room) != OUTSIDE
+            or first is None
+            or current is None
+            or first - current >= ARRIVAL_STEP
+        ):
+            track.entry_door = None
+        elif current - first >= ARRIVAL_STEP and polygon and inside(track.point, polygon):
+            self._arrive(track.room, now, OUTSIDE)
+            self.last_homecoming = now
+            track.entry_door = None
 
     def _moving_in(self, track, door):
         """Walking away from the door into the room. Someone who reappears at

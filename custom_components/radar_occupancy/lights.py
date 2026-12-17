@@ -15,7 +15,9 @@ States per light:
   limit),
   when someone comes in through a door after nobody was seen there for that
   time (a held count must not keep the light off forever), or at once when
-  someone comes into the home from outside through this room.
+  someone comes into the home from outside through this room. A confirmed
+  return through a marked exit also releases holds created by "all off"
+  in other rooms, without switching their lights on.
 
 "From outside" is every change that does not come from this integration:
 switches, the app, voice commands and other automations alike.
@@ -92,6 +94,7 @@ class LightState:
     occupied: bool | None = None  # None: not evaluated since start
     empty_since: float | None = None
     manual_absent_since: float | None = None
+    all_off_at: float | None = None  # only when this hold was created by a whole-home command
     last_arrival: float | None = None  # newest door arrival already handled
     on_since: float | None = None  # switched on for an entry, not confirmed yet
     on_tries: int = 0
@@ -101,6 +104,10 @@ class LightState:
     prelit_full: bool = False  # pre-lit at full brightness for an expected arrival
     last_off_try: float | None = None
     off_task: asyncio.Task | None = None
+
+    def resume(self) -> None:
+        self.mode = AUTO
+        self.manual_absent_since = self.all_off_at = None
 
 
 class LightController:
@@ -113,6 +120,7 @@ class LightController:
                 mode=data.get("mode", AUTO),
                 owned=data.get("owned", False),
                 manual_absent_since=data.get("manual_absent_since"),
+                all_off_at=data.get("all_off_at"),
             )
         self.brightness: dict[str, int] = manager.saved.setdefault("brightness", {})
         self.contexts: deque[str] = deque(maxlen=300)
@@ -197,7 +205,12 @@ class LightController:
 
     def save(self) -> None:
         self.manager.saved["lights"] = {
-            e: {"mode": s.mode, "owned": s.owned, "manual_absent_since": s.manual_absent_since}
+            e: {
+                "mode": s.mode,
+                "owned": s.owned,
+                "manual_absent_since": s.manual_absent_since,
+                "all_off_at": s.all_off_at,
+            }
             for e, s in self.state.items()
         }
         self.manager.save()
@@ -209,6 +222,7 @@ class LightController:
         if not self.active():
             return
         changed = False
+        homecoming = self.home.tracking.last_homecoming if self.home else None
         for light, targets in self.groups().items():
             st = self.state.setdefault(light, LightState())
             occupied_targets = [t for t in targets if t.occupied]
@@ -223,18 +237,21 @@ class LightController:
                 st.occupied = occupied
                 st.empty_since = None if occupied else now
                 continue
-            if st.mode == MANUAL_OFF and new_arrival and any(t.arrived_from_outside() for t in occupied_targets):
-                # Back home: switching everything off on the way out was meant
-                # for the time away, not for the return. (A night trip to the
-                # bathroom never comes from outside.)
-                st.mode, st.manual_absent_since, changed = AUTO, None, True
+            if st.mode == MANUAL_OFF and (
+                (homecoming is not None and st.all_off_at is not None and homecoming > st.all_off_at)
+                or (new_arrival and any(t.arrival() == arrival and t.arrived_from_outside() for t in occupied_targets))
+            ):
+                # Release only the hold. A held count elsewhere is not an entry.
+                st.resume()
+                changed = True
             if st.mode == MANUAL_OFF and self.manual_off_reset():
                 changed |= self.manual_off_expiry(st, targets, occupied, new_arrival, now)
             entered = occupied and (not st.occupied or new_arrival)
             if entered:
                 st.empty_since = None
                 if st.mode == MANUAL_OFF and not self.manual_off_reset():
-                    st.mode, changed = AUTO, True  # without a home entry: ends with the next entering
+                    st.resume()
+                    changed = True
                 if not st.owned:
                     st.owned = changed = True
                 if (
@@ -277,7 +294,7 @@ class LightController:
         empty_long = left and not occupied and st.empty_since is not None and now - st.empty_since >= reset
         absent_long = st.manual_absent_since is not None and now - st.manual_absent_since >= reset
         if empty_long or (new_arrival and absent_long):
-            st.mode, st.manual_absent_since = AUTO, None
+            st.resume()
             return True
         if any(t.observed(now) for t in targets):
             if st.manual_absent_since is not None:
@@ -641,7 +658,9 @@ class LightController:
         ids = {ids} if isinstance(ids, str) else set(ids)
         now = dt_util.utcnow().timestamp()
         changed = False
-        for light, targets in self.groups().items():
+        groups = self.groups()
+        all_off = "all" in ids or (len(groups) > 1 and ids.issuperset(groups))
+        for light, targets in groups.items():
             if not ("all" in ids or light in ids or ids & set(self.leaves(light))):
                 continue
             self.cancel_fade(light)
@@ -649,7 +668,13 @@ class LightController:
             st.prelit_since = st.on_since = None
             if st.occupied and self.keeps_manual_off(targets) and st.mode != MANUAL_OFF:
                 st.mode = MANUAL_OFF
+                st.all_off_at = now if all_off else None
                 st.manual_absent_since = None if any(t.observed(now) for t in targets) else now
+                changed = True
+            elif not all_off and light in ids and st.all_off_at is not None:
+                # A subsequent individual command takes precedence. Ignore
+                # group fan-out calls addressing just the member lamps.
+                st.all_off_at = None
                 changed = True
         if changed:
             self.save()
@@ -689,8 +714,7 @@ class LightController:
                 st.mode = MANUAL_OFF
                 st.manual_absent_since = None if any(t.observed(now) for t in self.groups().get(entity_id, [])) else now
         else:
-            st.mode = AUTO
-            st.manual_absent_since = None
+            st.resume()
             st.owned = bool(st.occupied)
         self.save()
 

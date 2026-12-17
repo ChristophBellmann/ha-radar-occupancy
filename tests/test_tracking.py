@@ -159,6 +159,35 @@ class PresenceTests(unittest.TestCase):
         self.idle(3)
         self.assertEqual(self.p.count("Gang"), 0)
 
+    def test_marked_exit_requires_inward_motion_and_only_confirms_once(self):
+        self.p.doors[-1].exit = True
+        self.p.counts["Gang"] = 1
+        self.run_path([[6000, 100]] * 4)
+        self.assertIsNone(self.p.last_homecoming)
+        self.run_path([[6000, 320]])
+        arrived = self.t
+        self.assertEqual(self.p.last_homecoming, arrived)
+        self.run_path([[6000, 700], [6000, 900]])
+        self.assertEqual(self.p.last_homecoming, arrived)
+        self.assertEqual(self.p.arrivals["Gang"], arrived)
+        self.assertEqual(self.p.count("Gang"), 1)
+
+    def test_no_homecoming_on_departure_or_turning_back_at_exit(self):
+        self.p.doors[-1].exit = True
+        self.run_path([[6000, y] for y in (650, 400, 200, 80, 450, 900)])
+        self.assertIsNone(self.p.last_homecoming)
+        self.assertNotIn("Gang", self.p.arrivals)
+
+    def test_no_homecoming_after_lingering_at_exit(self):
+        self.p.doors[-1].exit = True
+        self.run_path([[6000, 100]] * 20 + [[6000, 600]])
+        self.assertIsNone(self.p.last_homecoming)
+
+    def test_unsensed_neighbour_is_not_a_homecoming(self):
+        self.run_path(self.walk([6000, 100], [6000, 1500], 4))
+        self.assertIn("Gang", self.p.arrivals)
+        self.assertIsNone(self.p.last_homecoming)
+
     def test_two_visible_people_count_two_but_duplicates_one(self):
         self.run_path([[1000, 1000]] * 8, extra=[[3000, 3000]])
         self.assertEqual(self.p.count("Schlafzimmer"), 2)
