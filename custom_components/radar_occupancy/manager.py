@@ -53,8 +53,12 @@ _TO_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0}
 
 
 @callback
-def _light_off_call(event_data) -> bool:
-    return event_data.get("domain") == "light" and event_data.get("service") == "turn_off"
+def _light_call(event_data) -> bool:
+    if event_data.get("domain") != "light":
+        return False
+    service = event_data.get("service")
+    data = event_data.get("service_data", {})
+    return service == "turn_off" or (service == "turn_on" and ("brightness" in data or "brightness_pct" in data))
 
 
 MAP_RETRY = 15  # s between attempts to load a map that failed (camera not ready at start)
@@ -357,7 +361,7 @@ class RadarOccupancyManager:
             self._unsub_tick = async_track_time_interval(self.hass, self._tick, timedelta(seconds=1))
         if self._unsub_calls is None:
             self._unsub_calls = self.hass.bus.async_listen(
-                EVENT_CALL_SERVICE, self._service_called, event_filter=_light_off_call
+                EVENT_CALL_SERVICE, self._service_called, event_filter=_light_call
             )
 
     async def async_remove(self, entry_id: str) -> None:
@@ -418,9 +422,9 @@ class RadarOccupancyManager:
     @callback
     def _service_called(self, event: Event) -> None:
         if self.simulation and self.simulation.live_lights:
-            self.simulation.sandbox.lights.off_requested(event)
+            self.simulation.sandbox.lights.light_requested(event, self.simulation.manual)
         else:
-            self.lights.off_requested(event)
+            self.lights.light_requested(event)
 
     @callback
     def _state_changed(self, event: Event[EventStateChangedData]) -> None:

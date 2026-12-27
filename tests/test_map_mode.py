@@ -26,6 +26,7 @@ from custom_components.radar_occupancy.const import (
     CONF_MAP_CAMERA,
     CONF_MAP_ROOM,
     CONF_PRESENCE,
+    CONF_REMEMBER_BRIGHTNESS,
     CONF_RUN_ON,
     CONF_X,
     CONF_Y,
@@ -421,6 +422,136 @@ async def test_light_automation_switch(hass: HomeAssistant, flat: Flat, monkeypa
     await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.flat_light_automation"}, blocking=True)
     await flat.walk([[1000, 3000]] * 4)
     assert not calls
+
+
+async def test_manual_brightness_just_after_entry_survives_fades(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:
+    real_sleep = asyncio.sleep
+
+    async def no_wait(_seconds):
+        await real_sleep(0)
+
+    monkeypatch.setattr(lights_module.asyncio, "sleep", no_wait)
+    light = "light.bed"
+    calls = mock_lights(hass)
+    hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"bed": light}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    await flat.set_fade(0.5, 0.5)
+    await flat.walk([[1000, 3000]] * 4)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    remembered = hass.data[DOMAIN].lights.brightness
+    assert hass.states.get(light).attributes["brightness"] == 102
+    assert light not in remembered  # The entry fade was our own.
+
+    # A slider change inside the echo window is still an explicit choice.
+    await hass.services.async_call(
+        "light", "turn_on", {"entity_id": light, "brightness_pct": 3}, blocking=True, context=Context(user_id="user")
+    )
+    await hass.async_block_till_done()
+    assert remembered[light] == 8
+    calls.clear()
+    await flat.walk(line([1000, 3000], [3500, 1000], 5) + line([3500, 1000], [5500, 1000], 5) + [[5500, 1000]] * 3)
+    await flat.idle(20)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.is_state(light, "off")
+    assert any(data.get("brightness") == 1 for service, data in calls if service == "on")
+    assert remembered[light] == 8
+
+    await flat.walk(line([5500, 1000], [3500, 1000], 5) + line([3500, 1000], [1000, 3000], 5) + [[1000, 3000]] * 3)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert hass.states.get(light).attributes["brightness"] == 8
+    assert remembered[light] == 8
+
+
+async def test_manual_brightness_stops_running_fade(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:
+    light = "light.bed"
+    calls = mock_lights(hass)
+    hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"bed": light}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    await flat.set_fade(0.5, 0.5)
+    controller = hass.data[DOMAIN].lights
+    real_sleep = asyncio.sleep
+    paused, resume = asyncio.Event(), asyncio.Event()
+
+    async def pause_between_steps(_seconds):
+        if asyncio.current_task() is fade and calls and not paused.is_set():
+            paused.set()
+            await resume.wait()
+        await real_sleep(0)
+
+    monkeypatch.setattr(lights_module.asyncio, "sleep", pause_between_steps)
+    fade = controller.start_fade(light, controller.groups()[light], "enter")
+    try:
+        await asyncio.wait_for(paused.wait(), timeout=5)
+        assert light not in controller.brightness
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": light, "brightness": 8}, blocking=True, context=Context(user_id="user")
+        )
+    finally:
+        resume.set()
+        await asyncio.gather(fade, return_exceptions=True)
+    await hass.async_block_till_done()
+    assert calls[-1] == ("on", {"entity_id": light, "brightness": 8})
+    assert controller.brightness[light] == 8
+
+
+async def test_brightness_command_without_state_change_and_zero(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:
+    light = "light.bed"
+    mock_lights(hass)
+    hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"bed": light}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    await flat.walk([[1000, 3000]] * 4)
+    remembered = hass.data[DOMAIN].lights.brightness
+    assert light not in remembered
+    assert hass.states.get(light).attributes["brightness"] == 102
+
+    # The first command repeats the current level. The second means off.
+    # Neither produces a new brightness report from this device.
+    async def no_report(call):
+        pass
+
+    hass.services.async_register("light", "turn_on", no_report)
+    for data in ({"brightness": "102"}, {"brightness": 0}, {"brightness_pct": "40"}):
+        await hass.services.async_call(
+            "light", "turn_on", {"entity_id": light, **data}, blocking=True, context=Context()
+        )
+        await hass.async_block_till_done()
+        assert remembered[light] == 102
+
+
+async def test_restore_reports_do_not_replace_brightness(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:
+    light = "light.bed"
+    mock_lights(hass)
+    hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"bed": light}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    controller = hass.data[DOMAIN].lights
+    for level in (8, 1):
+        await hass.services.async_call("light", "turn_on", {"entity_id": light, "brightness": level}, blocking=True)
+        await hass.async_block_till_done()
+        assert controller.brightness[light] == level
+        for state, reported in (("unavailable", 89), ("off", 1)):
+            hass.states.async_set(light, state)
+            hass.states.async_set(light, "on", {"brightness": reported})
+            await hass.async_block_till_done()
+            assert controller.brightness[light] == level
+    hass.states.async_set(light, "on", {"brightness": 77})
+    await hass.async_block_till_done()
+    assert controller.brightness[light] == 77
+
+
+async def test_group_level_then_individual_adjustment(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:
+    group = "light.bed"
+    members = ["light.bed_1", "light.bed_2"]
+    mock_lights(hass, {group: members})
+    hass.states.async_set(group, "off", {"entity_id": members})
+    for member in members:
+        hass.states.async_set(member, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"bed": group}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    controller = hass.data[DOMAIN].lights
+    await flat.walk([[1000, 3000]] * 4)
+    await hass.services.async_call("light", "turn_on", {"entity_id": group, "brightness_pct": 20}, blocking=True)
+    await hass.services.async_call("light", "turn_on", {"entity_id": members[1], "brightness": 60}, blocking=True)
+    await hass.async_block_till_done()
+    assert controller.target_brightness(group, controller.groups()[group]) == {members[0]: 51, members[1]: 60}
 
 
 async def test_fade_in_steps_and_fade_out_never_switches_on(hass: HomeAssistant, flat: Flat, monkeypatch) -> None:

@@ -640,22 +640,32 @@ class LightController:
     # Changes from outside -------------------------------------------------
 
     @callback
-    def off_requested(self, event: Event) -> None:
-        """light.turn_off from anybody else: voice, app, automation.
+    def light_requested(self, event: Event, manual: set[str] | None = None) -> None:
+        """Off or an explicit brightness from voice, app or automation.
 
-        The state report alone cannot tell such a command from the echo of
-        our own switch-on in the seconds after it ("light off" right after
-        coming in). The call itself can: whoever asked for off meant it, and a
-        fade still running must not pull the lamp up again."""
+        During a fade and its echo window a state report alone cannot tell
+        who set the level. Choosing the current level may produce no report
+        at all. The service call carries both the intent and its context.
+        """
         if not self.active():
             return
         ctx = event.context
         if ctx.id in self.contexts or ctx.parent_id in self.contexts:
             return
-        ids = event.data.get("service_data", {}).get("entity_id")
+        data = event.data.get("service_data", {})
+        ids = data.get("entity_id")
         if not ids:
             return
         ids = {ids} if isinstance(ids, str) else set(ids)
+        if event.data["service"] == "turn_on":
+            # Call events can still contain the original numeric strings.
+            if data.get("brightness_pct") is not None:
+                value = round(255 * float(data["brightness_pct"]) / 100)
+            else:
+                value = min(255, int(data.get("brightness") or 0))
+            if 0 < value <= 255:
+                self._brightness_requested(ids, value, manual)
+            return
         now = dt_util.utcnow().timestamp()
         changed = False
         groups = self.groups()
@@ -679,6 +689,34 @@ class LightController:
         if changed:
             self.save()
 
+    def _brightness_requested(self, ids: set[str], value: int, manual: set[str] | None) -> None:
+        """Keep the requested level on the addressed lamps of each group."""
+        changed = False
+        for light, targets in self.groups().items():
+            if not any(t.entry.options.get(CONF_REMEMBER_BRIGHTNESS) for t in targets):
+                continue
+            leaves = set(self.leaves(light))
+            selected = leaves if "all" in ids or light in ids else leaves & ids
+            if not selected:
+                continue
+            if manual is not None:
+                # Ending a live simulation must leave these lamps as chosen.
+                manual.update(selected)
+            self.cancel_fade(light)
+            st = self.state.get(light)
+            if st:
+                st.prelit_since = st.on_since = None
+                if st.mode == MANUAL_OFF or st.owned != bool(st.occupied):
+                    st.resume()
+                    st.owned = bool(st.occupied)
+                    changed = True
+            for leaf in selected:
+                if self.brightness.get(leaf) != value:
+                    self.brightness[leaf] = value
+                    changed = True
+        if changed:
+            self.save()
+
     @callback
     def light_changed(self, event: Event) -> None:
         entity_id = event.data["entity_id"]
@@ -691,7 +729,20 @@ class LightController:
             ctx is not None and (ctx.id in self.contexts or ctx.parent_id in self.contexts)
         )
         brightness = new.attributes.get("brightness")
-        if new.state == STATE_ON and not own and brightness and self.brightness.get(entity_id) != brightness:
+        # A reconnect can report an intermediate level, and a bare power-on
+        # can restore the last step of a fade-out. An explicit level of 1
+        # still counts via light_requested.
+        remembered = self.brightness.get(entity_id)
+        reconnect = old is None or old.state not in (STATE_ON, STATE_OFF)
+        fade_step = brightness == 1 and (old is None or old.state != STATE_ON)
+        if (
+            new.state == STATE_ON
+            and not own
+            and brightness
+            and remembered != brightness
+            and not (reconnect and remembered)
+            and not fade_step
+        ):
             self.brightness[entity_id] = brightness
             self.manager.save()
         st = self.state.get(entity_id)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.13
+
+- With brightness memory enabled, setting a level during a fade stops the
+  fade and saves the chosen level for the next entry. This also works for
+  light groups and commands that repeat the current level.
+- Reconnecting a lamp or powering it back on at the last fade-out step
+  preserves the saved brightness.
+
 ## 0.4.12
 
 - A pause at a marked entrance no longer costs the hall its entry event.

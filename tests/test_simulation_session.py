@@ -7,6 +7,7 @@ from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.radar_occupancy import get_manager
+from custom_components.radar_occupancy.const import CONF_REMEMBER_BRIGHTNESS
 from custom_components.radar_occupancy.simulation import RadarModel
 from custom_components.radar_occupancy.simulation_session import SimulationSession
 from tests.test_map_mode import Flat, mock_lights
@@ -206,6 +207,27 @@ async def test_live_applies_brightness_to_already_on_light_then_restores(hass, f
     await hass.async_block_till_done()
     assert hass.states.get("light.bed").state == "on"
     assert hass.states.get("light.bed").attributes["brightness"] == 200
+
+
+async def test_live_preserves_explicit_level_without_state_change(hass, flat, monkeypatch):
+    light = "light.bed"
+    await flat.setup(monkeypatch, lights={"bed": light}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    mock_lights(hass)
+    hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    session = await start(
+        hass,
+        [{"id": "Test", "route": [{"room": flat.entries["bed"].entry_id, "x": 1000, "y": 3000, "seconds": 20}]}],
+        live_lights=True,
+    )
+    await elapsed(flat, 3)
+    assert hass.states.get(light).attributes["brightness"] == 102
+    assert light not in session.manual
+    await hass.services.async_call("light", "turn_on", {"entity_id": light, "brightness": 102}, blocking=True)
+    await hass.async_block_till_done()
+    await session.stop()
+    await hass.async_block_till_done()
+    assert hass.states.is_state(light, "on")
+    assert light not in get_manager(hass).lights.brightness
 
 
 WALK = [
