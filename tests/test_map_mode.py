@@ -661,6 +661,50 @@ async def test_enter_continues_fade_with_delayed_light_state(hass, flat, monkeyp
     assert values[-1] == 102
 
 
+@pytest.mark.parametrize("fade", [0, 10])
+async def test_expected_entry_waits_for_lamp_report(hass, flat, monkeypatch, fade):
+    """New radar coordinates must not restart the same light command."""
+    light = "light.bed"
+    hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    values = []
+
+    async def delayed_report(call):
+        values.append(call.data["brightness"])
+
+    hass.services.async_register("light", "turn_on", delayed_report)
+    await flat.setup(monkeypatch, lights={"bed": light}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    await flat.set_fade(fade, 0)
+    controller = hass.data[DOMAIN].lights
+    controller.brightness[light] = 8
+    monkeypatch.setattr(controller.home, "expected", lambda room: room == flat.entries["bed"].entry_id)
+    now = lights_module.dt_util.utcnow().timestamp()
+    real_sleep = asyncio.sleep
+
+    async def no_wait(_seconds):
+        await real_sleep(0)
+
+    monkeypatch.setattr(lights_module.asyncio, "sleep", no_wait)
+    for i in range(21):
+        controller.evaluate(now + i * 0.01)
+        await real_sleep(0)
+        await real_sleep(0)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    expected = list(range(2, 9)) if fade else [8]
+    assert values == expected
+
+    # An attribute update while still off does not end the pending command.
+    hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"], "brightness": 1})
+    await hass.async_block_till_done(wait_background_tasks=True)
+    controller.evaluate(now + 9)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert values == expected
+
+    # Repeated predictions do not postpone a retry indefinitely.
+    controller.evaluate(now + 12)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert values == expected * 2
+
+
 def test_legacy_ghost_counts_migrate_once_preserving_occupancy():
     from types import SimpleNamespace
     from unittest.mock import Mock

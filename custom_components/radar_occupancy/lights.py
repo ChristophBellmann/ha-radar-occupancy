@@ -349,9 +349,17 @@ class LightController:
         home = self.home
         approaching = bool(home) and any(home.approaching(t.entry_id) for t in targets)
         expected = bool(home) and any(home.expected(t.entry_id) for t in targets)
+        # While the device still reports off, more radar updates must not
+        # restart the same fade. A dim approach can still be upgraded once.
+        full_pending = (
+            st.prelit_full
+            and st.prelit_since is not None
+            and (light in self.rising_levels or now - self.last_command.get(light, -1e9) < const.OWN_ECHO)
+        )
         if (
             expected
             and st.mode == AUTO
+            and not full_pending
             and (self.is_off(light) or (st.prelit_since and not st.prelit_full))
             and any(self.allowed(t) for t in targets)
         ):
@@ -753,7 +761,8 @@ class LightController:
         if new.state == STATE_OFF:
             # Switched off, by us or anyone: nothing left to switch off.
             st.owned = False
-            st.prelit_since = None
+            if old is None or old.state != STATE_OFF:
+                st.prelit_since = None
         if old is None or old.state == new.state or {old.state, new.state} - {STATE_ON, STATE_OFF}:
             self.save()
             return

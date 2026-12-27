@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.14
+
+- When a lamp takes time to report that it switched on, repeated radar
+  updates at a doorway no longer restart the same fade or send the same
+  brightness command for each update.
+
 ## 0.4.13
 
 - With brightness memory enabled, setting a level during a fade stops the
