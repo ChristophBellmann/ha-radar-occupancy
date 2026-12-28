@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.15
+
+- In map mode, the light in a room crossed between two other rooms now
+  uses its configured run-on even when its own radar misses the passage.
+  A track lost while walking out through a room's only doorway can also
+  start the next room's run-on. Neither case adds a held occupant.
+
 ## 0.4.14
 
 - When a lamp takes time to report that it switched on, repeated radar

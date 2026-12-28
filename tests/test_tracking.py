@@ -109,6 +109,17 @@ class PresenceTests(unittest.TestCase):
         self.run_path([[3700, 1000]] * 6)
         self.idle(30)
         self.assertEqual(self.p.count("Schlafzimmer"), 1)
+        self.assertNotIn("Gang", self.p.passages)
+
+    def test_multiple_exits_require_evidence_of_the_route(self):
+        self.p.configure(ROOMS, [*doors(), Door("Schlafzimmer", OUTSIDE, "oben", [0, 3000])])
+        self.run_path(self.walk([1500, 1000], [3700, 1000], 6))
+        self.idle(4)
+        self.assertNotIn("Gang", self.p.passages)
+        self.run_path([[8300, 1000]] * 4)
+        self.assertIn("Gang", self.p.passages)
+        self.assertNotIn("Gang", self.p.arrivals)
+        self.assertEqual(self.p.count("Gang"), 0)
 
     def test_near_door_dropout_does_not_add_people(self):
         for _ in range(5):
@@ -453,6 +464,8 @@ class PathTests(PresenceTests):
         self.idle(5)
         self.assertEqual(self.p.count("Bad"), 1)
         self.assertEqual(self.p.count("Schlafzimmer"), 0)
+        self.assertIn("Gang", self.p.passages)
+        self.assertEqual(self.p.count("Gang"), 0)
 
     def test_lost_beyond_the_outline_without_anybody_next_door_holds(self):
         own = [

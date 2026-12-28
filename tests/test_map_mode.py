@@ -142,7 +142,8 @@ class Flat:
         for key in SENSORS:
             extra = {**room_options, **(per_room or {}).get(key, {})}
             if lights and key in lights:
-                extra.update({CONF_LIGHT: lights[key], CONF_RUN_ON: 15, CONF_BRIGHTNESS: 40})
+                extra.update({CONF_LIGHT: lights[key], CONF_BRIGHTNESS: 40})
+                extra.setdefault(CONF_RUN_ON, 15)
             entry = room_entry(key, **extra)
             entry.add_to_hass(hass)
             self.entries[key] = entry
@@ -989,18 +990,107 @@ async def test_homecoming_respects_individual_off_and_partial_lists(
     assert hass.states.get("light.bed").state == "off"
 
 
-async def test_lost_at_unseen_door_lights_next_room_without_moving_anyone(
-    hass: HomeAssistant, flat: Flat, monkeypatch
-) -> None:
-    # No sensor sees behind the doors: whoever vanishes at the bedroom door
-    # walking towards it gets the hall lit at once, at full brightness.
-    monkeypatch.setattr(home_module, "covers", lambda *args, **kwargs: False)
+@pytest.fixture
+def instant_fades(monkeypatch):
     real_sleep = asyncio.sleep
 
     async def no_wait(_seconds):  # the frozen clock would never let a fade step pass
         await real_sleep(0)
 
     monkeypatch.setattr(lights_module.asyncio, "sleep", no_wait)
+
+
+@pytest.mark.parametrize("next_room", [False, True])
+async def test_hall_run_on_without_hall_radar(hass, flat, monkeypatch, instant_fades, next_room):
+    """The only way out leads into the hall. Its own radar misses the whole trip."""
+    mock_lights(hass)
+    hass.states.async_set("light.hall", "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"hall": "light.hall"}, per_room={"hall": {CONF_RUN_ON: 240}})
+    await flat.walk([[1500, 1000]] * 4 + line([1500, 1000], [3700, 1000], 5))
+    await flat.idle(4)
+    if next_room:
+        await flat.walk([[8300, 1000]] * 4)
+        assert flat.occupied("bath")
+    assert flat.occupied("bed") is not next_room
+    assert not flat.occupied("hall")
+    assert hass.states.get("light.hall").attributes["brightness"] == 102
+    await flat.tick(235)
+    assert hass.states.is_state("light.hall", "on")
+    await flat.tick(6)
+    assert hass.states.is_state("light.hall", "off")
+
+
+async def test_turning_back_at_only_door_keeps_short_pre_light(hass, flat, monkeypatch, instant_fades):
+    mock_lights(hass)
+    hass.states.async_set("light.hall", "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"hall": "light.hall"}, per_room={"hall": {CONF_RUN_ON: 240}})
+    await flat.walk([[1500, 1000]] * 4 + line([1500, 1000], [3700, 1000], 5))
+    assert hass.states.is_state("light.hall", "on")
+    await flat.walk(line([3700, 1000], [1500, 1000], 5))
+    await flat.idle(25)
+    assert hass.states.is_state("light.hall", "off")
+    assert flat.occupied("bed") and not flat.occupied("hall")
+
+
+async def test_return_through_unseen_hall_restarts_run_on(hass, flat, monkeypatch, instant_fades):
+    calls = mock_lights(hass)
+    hass.states.async_set("light.hall", "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"hall": "light.hall"}, per_room={"hall": {CONF_RUN_ON: 240}})
+    await flat.walk(line([1500, 1000], [3700, 1000], 5))
+    await flat.idle(4)
+    await flat.walk(line([8300, 1000], [9500, 1000], 5))
+    await flat.idle(50)
+    assert hass.states.is_state("light.hall", "on")
+    calls.clear()
+    await flat.walk(line([9500, 1000], [8300, 1000], 5))
+    await flat.idle(4)
+    await flat.walk([[3700, 1000]] * 4)
+    await flat.tick(235)
+    assert flat.occupied("bed") and not flat.occupied("hall")
+    assert hass.states.is_state("light.hall", "on")
+    assert not calls  # Reuse the current level without starting another fade.
+    await flat.tick(6)
+    assert hass.states.is_state("light.hall", "off")
+
+
+async def test_passage_keeps_pending_full_pre_light(hass, flat, monkeypatch, instant_fades):
+    monkeypatch.setattr(home_module, "covers", lambda *args, **kwargs: False)
+    calls = []
+
+    async def delayed_report(call):
+        calls.append(call.data["brightness_pct"])
+
+    hass.services.async_register("light", "turn_on", delayed_report)
+    hass.states.async_set("light.hall", "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"hall": "light.hall"}, per_room={"hall": {CONF_RUN_ON: 240}})
+    await flat.walk(line([1500, 1000], [3700, 1000], 5))
+    await flat.idle(4)
+    assert calls.count(40) == 1
+    hass.states.async_set("light.hall", "on", {"brightness": 102})
+    await flat.idle(30)
+    assert hass.states.is_state("light.hall", "on")
+    assert hass.states.get("binary_sensor.hall").attributes["light_owned"]
+
+
+@pytest.mark.parametrize("manual_on", [True, False])
+async def test_inferred_passage_respects_manual_light_and_daylight(hass, flat, monkeypatch, manual_on):
+    calls = mock_lights(hass)
+    hass.states.async_set("light.hall", "on" if manual_on else "off")
+    await flat.setup(monkeypatch, lights={"hall": "light.hall"})
+    if not manual_on:
+        hass.states.async_set("sun.sun", "above_horizon")
+    await flat.walk(line([1500, 1000], [3700, 1000], 5))
+    await flat.idle(30)
+    assert not calls
+    assert not hass.states.get("binary_sensor.hall").attributes["light_owned"]
+
+
+async def test_lost_at_unseen_door_lights_next_room_without_moving_anyone(
+    hass: HomeAssistant, flat: Flat, monkeypatch, instant_fades
+) -> None:
+    # No sensor sees behind the doors: whoever vanishes at the bedroom door
+    # walking towards it gets the hall lit at once, at full brightness.
+    monkeypatch.setattr(home_module, "covers", lambda *args, **kwargs: False)
     calls = mock_lights(hass)
     for light in ("light.bed", "light.hall"):
         hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
@@ -1013,7 +1103,7 @@ async def test_lost_at_unseen_door_lights_next_room_without_moving_anyone(
     # Nobody counted in the hall, the bedroom stays held with its light on.
     assert flat.occupied("bed") and not flat.occupied("hall")
     assert hass.states.get("light.bed").state == "on"
-    # Nobody turns up: the hall fades out like a pre-light.
+    # The hall's 15 s run-on expires without changing the held occupancy.
     await flat.idle(25)
     assert hass.states.get("light.hall").state == "off"
     assert hass.states.get("light.bed").state == "on"

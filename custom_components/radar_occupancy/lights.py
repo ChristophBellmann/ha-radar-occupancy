@@ -269,8 +269,20 @@ class LightController:
             self.retry_on(light, st, occupied_targets, now)
             if occupied:
                 continue
-            empty = now - st.empty_since if st.empty_since is not None else 0
             run_on = max(float(t.entry.options.get(CONF_RUN_ON, DEFAULTS[CONF_RUN_ON])) for t in targets)
+            if self.home and st.empty_since is not None:
+                passed = [
+                    t
+                    for t in targets
+                    if t.on_map and self.home.tracking.passages.get(t.entry_id, -1e9) > st.empty_since
+                ]
+                if passed:
+                    # The passage starts a fresh run-on once, even when the light
+                    # was already on. Never turn a passage into held occupancy.
+                    st.empty_since = max(self.home.tracking.passages[t.entry_id] for t in passed)
+                    if now - st.empty_since < run_on:
+                        changed |= self.passage(light, st, passed, now)
+            empty = now - st.empty_since if st.empty_since is not None else 0
             if st.owned and empty >= run_on:
                 if self.is_off(light):
                     st.owned, changed = False, True
@@ -279,6 +291,25 @@ class LightController:
             self.approach(light, st, targets, now)
         if changed:
             self.save()
+
+    def passage(self, light: str, st: LightState, targets: list[Target], now: float) -> bool:
+        if st.mode != AUTO or not any(self.allowed(t) for t in targets):
+            return False
+        off = self.is_off(light)
+        fade = self.fades.get(light)
+        fading_out = fade is not None and not fade.done() and light not in self.rising_levels
+        if not st.owned and st.prelit_since is None and not off and not fading_out:
+            return False  # Leave a light switched on by hand alone.
+        if st.off_task is not None and not st.off_task.done():
+            st.off_task.cancel()
+            fading_out = True
+        dim = st.prelit_since is not None and not st.prelit_full
+        if fading_out or dim or (off and not self.full_pending(light, st, now)):
+            self.switch_on(light, targets, "enter")
+        st.last_off_try = st.prelit_since = None
+        changed = not st.owned
+        st.owned = True
+        return changed
 
     def manual_off_expiry(
         self, st: LightState, targets: list[Target], occupied: bool, new_arrival: bool, now: float
@@ -345,17 +376,17 @@ class LightController:
             return 0  # without a home entry: ends with the next entering
         return float(self.home.entry.options.get(CONF_MANUAL_OFF_RESET, HOME_DEFAULTS[CONF_MANUAL_OFF_RESET])) * 60
 
+    def full_pending(self, light: str, st: LightState, now: float) -> bool:
+        # While the device still reports off, more radar updates must not
+        # restart the same fade. A dim approach can still be upgraded once.
+        full = st.prelit_full if st.prelit_since is not None else st.owned
+        return full and (light in self.rising_levels or now - self.last_command.get(light, -1e9) < const.OWN_ECHO)
+
     def approach(self, light: str, st: LightState, targets: list[Target], now: float) -> None:
         home = self.home
         approaching = bool(home) and any(home.approaching(t.entry_id) for t in targets)
         expected = bool(home) and any(home.expected(t.entry_id) for t in targets)
-        # While the device still reports off, more radar updates must not
-        # restart the same fade. A dim approach can still be upgraded once.
-        full_pending = (
-            st.prelit_full
-            and st.prelit_since is not None
-            and (light in self.rising_levels or now - self.last_command.get(light, -1e9) < const.OWN_ECHO)
-        )
+        full_pending = self.full_pending(light, st, now)
         if (
             expected
             and st.mode == AUTO
@@ -371,6 +402,7 @@ class LightController:
         elif (
             approaching
             and st.mode == AUTO
+            and not full_pending
             and not st.prelit_since
             and self.is_off(light)
             and any(self.allowed(t) for t in targets)

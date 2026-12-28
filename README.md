@@ -230,11 +230,16 @@ other available floors follow afterwards. The order stays stable after restarts.
 
 Distorted calibrations are detected; such rooms keep their distance rule.
 Walking towards a door pre-lights the room behind it (dim); at full brightness
-when that room's own radar already sees the person coming through its door. Where no sensor
-sees behind a door, someone the radar loses at that door while walking towards
-it gets the room ahead lit at full brightness at once; occupancy only moves with
-evidence, so a person who stayed at the door keeps their room, and the light
-fades out like a pre-light if nobody turns up.
+when that room's own radar already sees the person coming through its door.
+Losing sight of someone walking towards a door with no coverage behind it
+also brings the light ahead to full brightness. Turning back leaves the
+short pre-light timer in place.
+
+The light uses the room's configured run-on when a track crosses its doorway
+or ends while walking towards the only door out of the previous room.
+If the next sighting confirms a trip through an unseen hall, the hall's
+run-on starts again from that confirmation. These light decisions leave
+the occupancy count unchanged.
 
 Services: `sample`, `undo_sample`, `sample_area`, `set_location`,
 `set_orientation`, `set_boundary`, `reset_calibration`, `set_calibration`
@@ -585,4 +590,8 @@ Kalibrierung und Türpositionen bestimmen weiterhin die Genauigkeit.
 Unter „Überblendzeiten · Lichtnachlauf“ lässt sich die Nachlaufzeit je Raum mit
 zugeordnetem Licht einstellen (0–3600 Sekunden). Sie beginnt, nachdem der Raum
 als frei erkannt wurde, und wird in den bestehenden Raumoptionen gespeichert.
+Auch ein von Nachbarradaren erkannter Durchgang startet den Nachlauf. Endet
+die Spur auf dem Weg durch die einzige Tür eines Raums, gilt der Nachlauf
+des Raums dahinter. Seine Personenzahl bleibt dabei unverändert. Wer vor
+der Tür umkehrt, löst nur das kurze Vorlicht aus.
 Ein- und Ausblenden sowie der Sicherheitstimeout bleiben davon unabhängig.

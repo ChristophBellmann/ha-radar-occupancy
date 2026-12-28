@@ -142,6 +142,7 @@ class Presence:
         self.false_starts = {}  # door -> [(point, time)] approaches not (yet) followed by a passage
         self.arrived_unpaired = []  # people who appeared at a door before anybody vanished on the other side
         self.expected = {}  # room -> time someone vanished at its unseen door, walking towards it
+        self.passages = {}  # room -> last inferred passage, for light run-on only (no held place)
         self.last_homecoming = None  # most recent confirmed entry through a marked exit
         self.arrivals = {}  # room -> time someone last came in through a door
         self.arrived_from = {}  # room -> where that person came from (OUTSIDE: into the home)
@@ -809,6 +810,7 @@ class Presence:
             # in a corner the hall radar does not see: the path is the
             # evidence, both doors open into the same hall.
             self.deaths.remove(via)
+            self.passages[other] = now
             self.transfer(via["room"], track.room, now)
         elif self.count(other) > self.visible(other, now) and not door.covered_into(other):
             # A sensor cannot see departure from the other side (e.g. the
@@ -890,10 +892,21 @@ class Presence:
         if other == OUTSIDE and crossed:
             self._change(track.room, -1, WENT_OUT, now, track.room, OUTSIDE)
         elif other != OUTSIDE:
+            # A walk ending at the only way out can light the room ahead
+            # even if its radar misses the person. Keep the stricter proof
+            # for actually moving a person out of the source room.
+            if crossed or self._left_at_only_door(track, door):
+                self.passages[other] = now
             self.deaths.append({"time": now, "door": door, "room": track.room, "to": other, "crossed": crossed})
         else:
             self.lost.append({"room": track.room, "floor": track.floor, "point": track.point, "time": track.seen})
             self.vanished[track.room] = track.seen
+
+    def _left_at_only_door(self, track, door):
+        # Virtual sub-area boundaries have no point. A home exit does count.
+        exits = [d for d in self.doors_of(track.room) if d.point is not None]
+        stopped = self._stopped(track)
+        return exits == [door] and track.seen - stopped <= ECHO_HOLD and self._heading_at(track, door, stopped)
 
     def _appeared_behind(self, track, door, now, through=False):
         """The radar ahead saw them come in before this one let go of them (it
@@ -918,6 +931,9 @@ class Presence:
         )
         if early is not None:
             self.arrived_unpaired.remove(early)
+            if early["room"] != other:
+                # The far room reported first, before the source radar let go.
+                self.passages[other] = now
             self._change(track.room, -1, MOVED, now, track.room, early["room"])
             return True
         # Or someone came in right behind the door who was taken for the
