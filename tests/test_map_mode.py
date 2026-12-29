@@ -1000,6 +1000,100 @@ def instant_fades(monkeypatch):
     monkeypatch.setattr(lights_module.asyncio, "sleep", no_wait)
 
 
+@pytest.mark.parametrize("report", ["delayed", "manual", "expired", "unrelated"])
+async def test_entry_while_last_group_member_is_switching_off(hass, flat, monkeypatch, report):
+    """The group still reports on at entry. Its old off command arrives later."""
+    group = "light.hall"
+    first, last = "light.one", "light.two"
+    members = [first, last]
+    calls = mock_lights(hass, {group: members})
+    hass.states.async_set(group, "on", {"entity_id": members})
+    attrs = {"supported_color_modes": ["brightness"]}
+    for light in members:
+        hass.states.async_set(light, "on", {**attrs, "brightness": 80})
+    await flat.setup(
+        monkeypatch, lights={"hall": group}, **{CONF_REMEMBER_BRIGHTNESS: True, CONF_MANUAL_OFF_KEEP: False}
+    )
+    await flat.set_fade(10, 4)
+    controller = hass.data[DOMAIN].lights
+    controller.brightness.update({first: 80, last: 120})
+    st = controller.state[group]
+    st.owned = True
+    off = []
+    waiting, resume = asyncio.Event(), asyncio.Event()
+    real_sleep = asyncio.sleep
+
+    async def delayed_off(call):
+        off.append(call.context)
+        hass.states.async_set(first, "off", attrs, context=call.context)
+
+    async def sleep(seconds):
+        if seconds == 5:
+            waiting.set()
+            await resume.wait()
+        await real_sleep(0)
+
+    hass.services.async_register("light", "turn_off", delayed_off)
+    monkeypatch.setattr(lights_module.const, "OFF_RETRY_DELAY", 5)
+    monkeypatch.setattr(lights_module.asyncio, "sleep", sleep)
+    controller.maybe_switch_off(group, st, lights_module.dt_util.utcnow().timestamp())
+    task = st.off_task
+    try:
+        await asyncio.wait_for(waiting.wait(), timeout=5)
+        assert len(off) == 2 and hass.states.is_state(group, "on")
+        calls.clear()
+        flat.freezer.tick(timedelta(seconds=3.3))
+        controller.home.tracking.counts[flat.entries["hall"].entry_id] = 1
+        controller.evaluate(lights_module.dt_util.utcnow().timestamp())
+    finally:
+        resume.set()
+        await asyncio.gather(task, return_exceptions=True)
+    await hass.async_block_till_done()
+    assert [hass.states.get(m).attributes.get("brightness") for m in members] == [80, 120]
+    assert len(off) == 2
+    flat.freezer.tick(timedelta(seconds=11 if report == "expired" else 0.84))
+    if report == "manual":
+        await hass.services.async_call("light", "turn_off", {"entity_id": group}, blocking=True)
+    for context in [Context()] if report == "unrelated" else reversed(off[:2]):
+        calls.clear()
+        for light in members:
+            hass.states.async_set(light, "off", attrs, context=context)
+        hass.states.async_set(group, "off", {"entity_id": members}, context=context)
+        await hass.async_block_till_done()
+        if report != "delayed":
+            assert not calls and hass.states.is_state(group, "off")
+        else:
+            assert [hass.states.get(m).attributes.get("brightness") for m in members] == [80, 120]
+            assert st.owned and st.last_off_try is None
+            assert len(calls) == 2
+
+
+async def test_entry_after_reversing_fade_does_not_dim_again(hass, flat, monkeypatch, instant_fades):
+    """The device still reports the last low step when the person reaches the door."""
+    light = "light.hall"
+    hass.states.async_set(light, "on", {"brightness": 1, "supported_color_modes": ["brightness"]})
+    values = []
+
+    async def delayed_report(call):
+        values.append(call.data["brightness"])
+
+    hass.services.async_register("light", "turn_on", delayed_report)
+    await flat.setup(monkeypatch, lights={"hall": light}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    await flat.set_fade(10, 4)
+    controller = hass.data[DOMAIN].lights
+    hall = flat.entries["hall"].entry_id
+    now = lights_module.dt_util.utcnow().timestamp()
+    controller.start_fade(light, controller.groups()[light], "off")
+    controller.home.tracking.approaching[hall] = now
+    controller.evaluate(now)
+    await hass.async_block_till_done()
+    assert values == [102]
+    controller.home.tracking.counts[hall] = 1
+    controller.evaluate(now + 1)
+    await hass.async_block_till_done()
+    assert values == [102]
+
+
 @pytest.mark.parametrize("next_room", [False, True])
 async def test_hall_run_on_without_hall_radar(hass, flat, monkeypatch, instant_fades, next_room):
     """The only way out leads into the hall. Its own radar misses the whole trip."""
@@ -1243,3 +1337,56 @@ async def test_release_while_only_the_printer_is_seen(hass: HomeAssistant, flat:
     await flat.walk([[2500, 1500]] * 4)
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call(DOMAIN, "release", {"room": "binary_sensor.bedroom"}, blocking=True)
+
+
+@pytest.mark.parametrize("signal", ["approaching", "expected"])
+async def test_hall_prediction_interrupts_fade_before_entry(hass, flat, monkeypatch, instant_fades, signal):
+    """Turn back towards the hall during its fade, but never cross the threshold."""
+    light = "light.hall"
+    calls = mock_lights(hass)
+    hass.states.async_set(light, "off", {"supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"hall": light}, **{CONF_REMEMBER_BRIGHTNESS: True})
+    await flat.walk([[5500, 1000]] * 4 + line([5500, 1000], [1500, 1000], 10))
+    assert flat.occupied("bed") and not flat.occupied("hall")
+    assert hass.states.get(light).attributes["brightness"] == 102
+    await flat.set_fade(0, 0.5)
+    hall = flat.entries["hall"].entry_id
+    prediction_at = None
+
+    def prediction(room):
+        nonlocal prediction_at
+        if room != hall:
+            return False
+        if prediction_at is None and 1 < hass.states.get(light).attributes.get("brightness", 0) < 20:
+            prediction_at = len(calls)
+        return prediction_at is not None
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hass.data[DOMAIN].home, signal, prediction)
+        await flat.tick(16)  # The hall's 15 s run-on expires.
+        assert prediction_at is not None
+        await flat.tick(1)
+        assert not flat.occupied("hall")
+        # Immediately usable light, no intervening off or restart on repeated sightings.
+        assert len(calls[prediction_at:]) == 1
+        service, data = calls[prediction_at]
+        assert service == "on" and data["brightness"] >= round(102 * 0.3)
+        if signal == "expected":
+            assert data["brightness"] == 102
+
+    await flat.tick(25)
+    assert hass.states.is_state(light, "off")
+
+
+@pytest.mark.parametrize("signal", ["approaching", "expected"])
+async def test_hall_prediction_leaves_manual_light_alone(hass, flat, monkeypatch, instant_fades, signal):
+    light = "light.hall"
+    calls = mock_lights(hass)
+    hass.states.async_set(light, "on", {"brightness": 12, "supported_color_modes": ["brightness"]})
+    await flat.setup(monkeypatch, lights={"hall": light})
+    with monkeypatch.context() as patch:
+        patch.setattr(hass.data[DOMAIN].home, signal, lambda room: room == flat.entries["hall"].entry_id)
+        await flat.tick(1)
+    await flat.tick(25)
+    assert not calls
+    assert hass.states.get(light).attributes["brightness"] == 12

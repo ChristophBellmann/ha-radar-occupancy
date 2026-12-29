@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.16
+
+- Approaching a doorway or entering during an automatic fade-out restores
+  the room's light immediately, even while the last lamp still reports on.
+  Turning back at the door keeps the short pre-light timeout.
+- A delayed acknowledgement of the controller's previous off command can
+  no longer leave the room dark on return. Manual commands take precedence.
+
 ## 0.4.15
 
 - In map mode, the light in a room crossed between two other rooms now

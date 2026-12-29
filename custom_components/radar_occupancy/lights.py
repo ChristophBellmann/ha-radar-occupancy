@@ -109,6 +109,12 @@ class LightState:
         self.mode = AUTO
         self.manual_absent_since = self.all_off_at = None
 
+    def cancel_off(self) -> None:
+        if self.off_task is not None:
+            self.off_task.cancel()
+            self.off_task = None
+        self.last_off_try = None
+
 
 class LightController:
     def __init__(self, manager: RadarOccupancyManager) -> None:
@@ -124,6 +130,8 @@ class LightController:
             )
         self.brightness: dict[str, int] = manager.saved.setdefault("brightness", {})
         self.contexts: deque[str] = deque(maxlen=300)
+        # A group can still report on while its last member is switching off.
+        self.off_commands: dict[str, dict[str, float]] = {}
         self.last_command: dict[str, float] = {}
         self.internal: set[str] = set()
         self.fades: dict[str, asyncio.Task] = {}
@@ -249,18 +257,20 @@ class LightController:
             entered = occupied and (not st.occupied or new_arrival)
             if entered:
                 st.empty_since = None
+                st.last_off_try = None
                 if st.mode == MANUAL_OFF and not self.manual_off_reset():
                     st.resume()
                     changed = True
                 if not st.owned:
                     st.owned = changed = True
-                if (
-                    st.mode == AUTO
-                    and any(self.allowed(t) for t in occupied_targets)
-                    and (self.is_off(light) or st.prelit_since)
-                ):
-                    self.switch_on(light, occupied_targets, "enter")
-                    st.on_since, st.on_tries = now, 1
+                if st.mode == AUTO and any(self.allowed(t) for t in occupied_targets):
+                    if self.switching_off(light, st):
+                        self.restore(light, st, occupied_targets, now)
+                    elif self.is_off(light) or st.prelit_since is not None:
+                        # Do not start a second ramp from a stale low reading.
+                        if st.prelit_since is None or not self.full_pending(light, st, now):
+                            self.switch_on(light, occupied_targets, "enter")
+                        st.on_since, st.on_tries = now, 1
                 st.prelit_since = None
             elif not occupied and st.occupied:
                 st.empty_since = now
@@ -283,7 +293,7 @@ class LightController:
                     if now - st.empty_since < run_on:
                         changed |= self.passage(light, st, passed, now)
             empty = now - st.empty_since if st.empty_since is not None else 0
-            if st.owned and empty >= run_on:
+            if st.owned and empty >= run_on and st.prelit_since is None:
                 if self.is_off(light):
                     st.owned, changed = False, True
                 else:
@@ -296,15 +306,13 @@ class LightController:
         if st.mode != AUTO or not any(self.allowed(t) for t in targets):
             return False
         off = self.is_off(light)
-        fade = self.fades.get(light)
-        fading_out = fade is not None and not fade.done() and light not in self.rising_levels
-        if not st.owned and st.prelit_since is None and not off and not fading_out:
+        switching_off = self.switching_off(light, st)
+        if not st.owned and st.prelit_since is None and not off and not switching_off:
             return False  # Leave a light switched on by hand alone.
-        if st.off_task is not None and not st.off_task.done():
-            st.off_task.cancel()
-            fading_out = True
         dim = st.prelit_since is not None and not st.prelit_full
-        if fading_out or dim or (off and not self.full_pending(light, st, now)):
+        if switching_off:
+            self.restore(light, st, targets, now)
+        elif dim or (off and not self.full_pending(light, st, now)):
             self.switch_on(light, targets, "enter")
         st.last_off_try = st.prelit_since = None
         changed = not st.owned
@@ -386,6 +394,17 @@ class LightController:
         home = self.home
         approaching = bool(home) and any(home.approaching(t.entry_id) for t in targets)
         expected = bool(home) and any(home.expected(t.entry_id) for t in targets)
+        if (
+            (approaching or expected)
+            and st.mode == AUTO
+            and self.switching_off(light, st)
+            and any(self.allowed(t) for t in targets)
+        ):
+            # Reverse the fade now. A turn back at the door still expires
+            # like any other pre-light, without inventing an occupant.
+            st.prelit_since, st.prelit_full = now, True
+            self.restore(light, st, targets, now)
+            return
         full_pending = self.full_pending(light, st, now)
         if (
             expected
@@ -416,9 +435,31 @@ class LightController:
         elif st.prelit_since and not approaching and not expected and now - st.prelit_since >= const.PRELIT_TIMEOUT:
             st.prelit_since = None
             if self.hass.states.is_state(light, STATE_ON):
-                self.start_fade(light, targets, "off")
+                if st.owned:
+                    self.maybe_switch_off(light, st, now)
+                else:
+                    self.start_fade(light, targets, "off")
 
     # Commands -----------------------------------------------------------
+
+    def switching_off(self, light: str, st: LightState) -> bool:
+        fade = self.fades.get(light)
+        return (st.off_task is not None and not st.off_task.done()) or (
+            fade is not None and not fade.done() and not fade.cancelling() and light not in self.rising_levels
+        )
+
+    def restore(self, light: str, st: LightState, targets: list[Target], now: float) -> None:
+        """Stop the fade and its retries. Even lamps still reporting on can be at level 1."""
+        st.cancel_off()
+        st.on_since, st.on_tries = now, 1
+        self.turn_on_now(light, targets, "enter")
+
+    async def _turn_off(self, light: str, context: Context) -> None:
+        now = dt_util.utcnow().timestamp()
+        recent = self.off_commands.get(light, {})
+        self.off_commands[light] = {key: t for key, t in recent.items() if now - t < const.OWN_ECHO}
+        self.off_commands[light][context.id] = now
+        await self.hass.services.async_call("light", "turn_off", {"entity_id": light}, blocking=True, context=context)
 
     def target_brightness(self, light: str, targets: list[Target]) -> dict[str, int]:
         """Brightness (0-255) per leaf: the last one set by hand, or the configured one."""
@@ -436,6 +477,9 @@ class LightController:
         if self.fade_time(direction) > 0:
             self.start_fade(light, targets, direction)
             return
+        self.turn_on_now(light, targets, direction)
+
+    def turn_on_now(self, light: str, targets: list[Target], direction: str) -> None:
         self.cancel_fade(light)
         self.mark(light)
         if any(t.entry.options.get(CONF_REMEMBER_BRIGHTNESS) for t in targets) or direction == "approach":
@@ -476,9 +520,7 @@ class LightController:
                 return
             self.mark(light)
             try:
-                await self.hass.services.async_call(
-                    "light", "turn_off", {"entity_id": light}, blocking=True, context=self.context()
-                )
+                await self._turn_off(light, self.context())
             except Exception as err:  # noqa: BLE001 - keep trying, report once
                 _LOGGER.debug("Switching off %s failed: %s", light, err)
             await asyncio.sleep(const.OFF_RETRY_DELAY)
@@ -499,10 +541,12 @@ class LightController:
             task.cancel()
 
     def cancel_all(self) -> None:
+        self.off_commands.clear()
         self.rising_levels.clear()
         for task in list(self.fades.values()):
             task.cancel()
         for st in self.state.values():
+            st.cancel_off()
             st.occupied = None  # adopt again when re-enabled
             st.prelit_since = None
 
@@ -663,9 +707,7 @@ class LightController:
             if native:
                 await asyncio.sleep(const.NATIVE_FADE_STEP)
             if direction == "off" and not self.light_occupied(light):
-                await self.hass.services.async_call(
-                    "light", "turn_off", {"entity_id": light}, blocking=True, context=context
-                )
+                await self._turn_off(light, context)
             await asyncio.sleep(0.8)
         finally:
             for task in inflight.values():
@@ -713,8 +755,10 @@ class LightController:
         for light, targets in groups.items():
             if not ("all" in ids or light in ids or ids & set(self.leaves(light))):
                 continue
+            self.off_commands.pop(light, None)
             self.cancel_fade(light)
             st = self.state.setdefault(light, LightState())
+            st.cancel_off()
             st.prelit_since = st.on_since = None
             if st.occupied and self.keeps_manual_off(targets) and st.mode != MANUAL_OFF:
                 st.mode = MANUAL_OFF
@@ -742,9 +786,11 @@ class LightController:
             if manual is not None:
                 # Ending a live simulation must leave these lamps as chosen.
                 manual.update(selected)
+            self.off_commands.pop(light, None)
             self.cancel_fade(light)
             st = self.state.get(light)
             if st:
+                st.cancel_off()
                 st.prelit_since = st.on_since = None
                 if st.mode == MANUAL_OFF or st.owned != bool(st.occupied):
                     st.resume()
@@ -757,14 +803,38 @@ class LightController:
         if changed:
             self.save()
 
+    def restore_after_off(self, light: str, ctx: Context, now: float) -> bool:
+        """Recover each delayed group acknowledgement once. External commands take precedence."""
+        recent = self.off_commands.get(light)
+        if not recent or not ctx:
+            return False
+        sent = recent.pop(ctx.id if ctx.id in recent else ctx.parent_id, None)
+        st = self.state.get(light)
+        if sent is None or now - sent >= const.OWN_ECHO or not st or st.mode != AUTO or not self.active():
+            return False
+        targets = [t for t in self.groups().get(light, []) if t.occupied or st.prelit_since is not None]
+        if not any(self.allowed(t) for t in targets):
+            return False
+        self.restore(light, st, targets, now)
+        return True
+
     @callback
     def light_changed(self, event: Event) -> None:
         entity_id = event.data["entity_id"]
         old, new = event.data.get("old_state"), event.data.get("new_state")
-        if new is None or entity_id in self.internal:
+        if new is None:
             return
         now = dt_util.utcnow().timestamp()
         ctx = new.context
+        if (
+            old is not None
+            and old.state == STATE_ON
+            and new.state == STATE_OFF
+            and self.restore_after_off(entity_id, ctx, now)
+        ):
+            return
+        if entity_id in self.internal:
+            return
         own = now - self.last_command.get(entity_id, -1e9) < const.OWN_ECHO or (
             ctx is not None and (ctx.id in self.contexts or ctx.parent_id in self.contexts)
         )
